@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emberfall Vale — The Lantern Road</title>
+<style>
+html,body{margin:0;height:100%;background:#10131f;overflow:hidden;font-family:Georgia,'Times New Roman',serif}
+#wrap{position:fixed;inset:0}canvas{display:block;width:100%;height:100%}
+#hud{position:absolute;left:16px;top:14px;color:#fff8e7;text-shadow:0 2px 8px #000;pointer-events:none}
+#title{font-size:26px;letter-spacing:2px}#quest{margin-top:6px;font-size:16px;background:rgba(10,12,24,.55);padding:8px 12px;border:1px solid rgba(255,214,140,.5);border-radius:10px;max-width:430px;line-height:1.35}
+#bars{margin-top:8px;font-size:14px}.bar{width:210px;height:10px;background:rgba(0,0,0,.55);border:1px solid #ffe2a8;border-radius:6px;overflow:hidden;margin:3px 0 6px}.fill{height:100%;background:linear-gradient(90deg,#ff9d45,#ffd76e)}#stam .fill{background:linear-gradient(90deg,#59c98a,#b7f0c2)}
+#toast{position:absolute;left:50%;bottom:96px;transform:translateX(-50%);color:#fff8e7;background:rgba(12,14,28,.78);border:1px solid rgba(255,214,140,.65);padding:12px 18px;border-radius:14px;font-size:18px;text-align:center;max-width:640px;display:none;text-shadow:0 1px 4px #000}
+#help{position:absolute;right:16px;bottom:14px;color:#fff8e7;background:rgba(10,12,24,.55);padding:9px 12px;border-radius:10px;font-size:13px;line-height:1.5;text-align:right;pointer-events:none}
+#clock{position:absolute;right:16px;top:14px;color:#fff8e7;background:rgba(10,12,24,.55);padding:8px 12px;border-radius:10px;font-size:15px;text-align:right;pointer-events:none}
+</style></head><body><div id="wrap"><canvas id="c"></canvas>
+<div id="hud"><div id="title">EMBERFALL VALE</div><div id="quest"></div><div id="bars">Lantern heart<div class="bar"><div class="fill" id="hp"></div></div><div id="stam">Stamina<div class="bar"><div class="fill" id="st"></div></div></div><div id="inv"></div></div></div>
+<div id="clock"></div><div id="toast"></div>
+<div id="help">WASD / Arrows — walk &nbsp; Shift — sprint<br>E — talk / light beacon &nbsp; Space / J — lantern swing<br>F — mount / dismount horse &nbsp; M — map &nbsp; P — pause &nbsp; R — restart</div>
+</div>
+<script>
+'use strict';
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W=0,H=0;function resize(){W=cv.width=innerWidth;H=cv.height=innerHeight}addEventListener('resize',resize);resize();
+const WORLD={w:3400,h:2500};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),lerp=(a,b,t)=>a+(b-a)*t;
+let seed=20261224;function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}function rr(a,b){return a+rnd()*(b-a)}
+// ---------- world data ----------
+const landmarks=[
+ {name:'Lantern Village',x:520,y:1900,r:230,kind:'village'},
+ {name:'Old Windmill',x:1050,y:1500,r:120,kind:'windmill'},
+ {name:'Mossback Ruins',x:1750,y:900,r:190,kind:'ruins'},
+ {name:'Glasspine Forest',x:900,y:650,r:330,kind:'forest'},
+ {name:'Ember Shrine',x:1700,y:1250,r:130,kind:'shrine'},
+ {name:'Saltmere Lake',x:2550,y:1750,r:360,kind:'lake'},
+ {name:'Cinder Peak',x:2850,y:520,r:300,kind:'peak'},
+ {name:'Ferryman Dock',x:2280,y:2050,r:130,kind:'dock'}];
+const beacons=[
+ {name:'Village Beacon',x:700,y:1720,lit:false},{name:'Windmill Beacon',x:1180,y:1380,lit:false},
+ {name:'Forest Beacon',x:820,y:520,lit:false},{name:'Ruins Beacon',x:1900,y:760,lit:false},
+ {name:'Peak Beacon',x:2820,y:430,lit:false}];
+const shards=[];for(let i=0;i<14;i++){const a=i/14*Math.PI*2;shards.push({x:1700+Math.cos(a)*rr(500,1250),y:1250+Math.sin(a)*rr(380,850),got:false,bob:rr(0,6)})}
+const trees=[],rocks=[],flowers=[],houses=[];
+for(let i=0;i<520;i++){const x=rr(60,WORLD.w-60),y=rr(60,WORLD.h-60);if(Math.hypot(x-520,y-1900)<260||Math.hypot(x-2550,y-1750)<380)continue;trees.push({x,y,s:rr(.7,1.5),hue:rr(0,1)})}
+for(let i=0;i<130;i++)rocks.push({x:rr(60,WORLD.w-60),y:rr(60,WORLD.h-60),s:rr(.5,1.6)});
+for(let i=0;i<700;i++)flowers.push({x:rr(30,WORLD.w-30),y:rr(30,WORLD.h-30),c:['#ffd76e','#ff9ecb','#b7c8ff','#fff3f3'][i%4]});
+for(let i=0;i<9;i++)houses.push({x:360+(i%3)*170+rr(-25,25),y:1780+Math.floor(i/3)*150+rr(-20,20),w:rr(86,118),h:rr(64,86),roof:['#8a4b3a','#6e4a7a','#476b8a'][i%3]});
+const npcs=[
+ {name:'Mira the Baker',x:500,y:1850,home:[500,1850],c:'#e8a2b4',line:'Mira: “The beacons went dark at dusk. Take my bread — and bring back the light, Wren.”',t:0},
+ {name:'Old Tam, Ferryman',x:2280,y:1980,home:[2280,1980],c:'#7ab3c9',line:'Tam: “Lake road is fastest to the Peak, if the shadow-wolves let you pass.”',t:2},
+ {name:'Pip the Stablehand',x:760,y:2050,home:[760,2050],c:'#a8d08d',line:'Pip: “Bramble the horse is yours. Press F beside her — she loves a good gallop.”',t:4},
+ {name:'Sister Lumen',x:1700,y:1180,home:[1700,1180],c:'#f2e3a1',line:'Lumen: “Five beacons, twelve star-embers. Then return to the shrine before the vale forgets dawn.”',t:1}];
+const wolves=[];for(let i=0;i<9;i++)wolves.push({x:rr(900,3100),y:rr(300,2100),hp:3,vx:0,vy:0,t:rr(0,9),dead:false});
+const horse={x:800,y:2080,face:1};
+const player={x:520,y:1980,vx:0,vy:0,face:1,hp:100,st:100,mounted:false,swing:0,hurt:0};
+let state='title',timeOfDay=.32,weather='clear',weatherT=40,shardCount=0,questStep=0,toastT=0,paused=false,showMap=false,elapsed=0,rain=[];
+const keys={};addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key===' ')keys.space=true;
+ if(e.key.toLowerCase()==='m')showMap=!showMap;if(e.key.toLowerCase()==='p')paused=!paused;
+ if(e.key.toLowerCase()==='r')location.reload();
+ if(state==='title'&&(e.key==='Enter'||e.key===' '))state='play';
+ if(e.key.toLowerCase()==='e')interact();if(e.key.toLowerCase()==='f')toggleHorse();
+ if(e.key===' '||e.key.toLowerCase()==='j')swing();});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;if(e.key===' ')keys.space=false});
+cv.addEventListener('click',()=>{if(state==='title')state='play';else swing()});
+let AC=null;function beep(f,d=.12,type='sine',g=.05){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),gn=AC.createGain();o.type=type;o.frequency.value=f;gn.gain.setValueAtTime(g,AC.currentTime);gn.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(gn).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+function toast(msg,sec=4){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';toastT=sec}
+function questText(){const lit=beacons.filter(b=>b.lit).length;
+ if(questStep===0)return 'Quest: Speak with Sister Lumen at the Ember Shrine (follow the golden marker), or explore freely.';
+ if(lit<5)return `Quest: Relight the five beacons (${lit}/5) — each needs 2 star-embers. Embers carried: ${shardCount}.`;
+ if(shardCount<12)return `Quest: All beacons lit! Gather star-embers (${shardCount}/12) scattered across the vale.`;
+ return 'Quest: Return to the Ember Shrine and press E to ring in the dawn.'}
+function nearest(list,maxD){let best=null,bd=maxD;for(const o of list){const d=dist(player,o);if(d<bd){bd=d;best=o}}return best}
+function interact(){if(state!=='play')return;
+ const shrine0=landmarks[4];
+ if(dist(player,shrine0)<150&&beacons.every(x=>x.lit)&&shardCount>=12){state='win';beep(784,.6);setTimeout(()=>beep(1046,.8),200);return}
+ const npc=nearest(npcs,95);if(npc){toast(npc.line,5);beep(660,.15);if(npc.name.startsWith('Sister')&&questStep===0){questStep=1;toast('Sister Lumen: “Five beacons, twelve star-embers. Go, Wren — the Lantern Road is yours.”',6)}return}
+ const b=nearest(beacons.filter(x=>!x.lit),110);
+ if(b){if(shardCount>=2){shardCount-=2;b.lit=true;questStep=Math.max(questStep,1);beep(880,.4);setTimeout(()=>beep(1320,.5),140);toast(`${b.name} roars back to life! (${beacons.filter(x=>x.lit).length}/5 beacons)` ,5)}else toast(`${b.name} is cold. It needs 2 star-embers — you carry ${shardCount}.`,4);return}
+ const shrine=landmarks[4];
+ if(dist(player,shrine)<150){if(beacons.every(x=>x.lit)&&shardCount>=12){state='win';beep(784,.6);setTimeout(()=>beep(1046,.8),200)}else toast('The shrine hums softly. Five lit beacons and 12 embers will wake the dawn.',4)}}
+function toggleHorse(){if(player.mounted){player.mounted=false;horse.x=player.x+34;horse.y=player.y+10;toast('You slide down from Bramble.',2)}
+ else if(dist(player,horse)<95){player.mounted=true;toast('Mounted! Bramble gallops — Shift to spur her on.',3);beep(440,.15,'triangle')}else toast('Bramble is by the stable south-east of the village.',3)}
+function swing(){if(state!=='play'||player.swing>0)return;player.swing=.32;beep(300,.08,'triangle',.03);
+ for(const w of wolves){if(!w.dead&&dist(player,w)<105){w.hp--;w.x+=(w.x-player.x)*.35;w.y+=(w.y-player.y)*.35;beep(180,.15,'sawtooth',.04);
+  if(w.hp<=0){w.dead=true;shardCount++;toast('A shadow-wolf dissolves into a star-ember. (+1 ember)',3)}}}}
+function collide(x,y){if(x<40||y<40||x>WORLD.w-40||y>WORLD.h-40)return true;
+ for(const h of houses)if(Math.abs(x-h.x)<h.w/2+14&&Math.abs(y-h.y)<h.h/2+12)return true;
+ for(const t of trees)if(Math.hypot(x-t.x,y-t.y)<16*t.s)return true;
+ if(Math.hypot(x-2550,y-1750)<330&&!player.mounted)return true; // lake needs the dock road / horse shallows
+ return false}
+function update(dt){if(state!=='play'||paused)return;elapsed+=dt;
+ timeOfDay=(timeOfDay+dt/240)%1;weatherT-=dt;
+ if(weatherT<0){weather=['clear','clear','rain','mist'][Math.floor(Math.random()*4)];weatherT=rr(35,70);if(weather!=='clear')toast(weather==='rain'?'Rain sweeps over Emberfall Vale…':'Mist rolls down from Cinder Peak…',3)}
+ let dx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0),dy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+ const mag=Math.hypot(dx,dy)||1;dx/=mag;dy/=mag;
+ const sprint=(keys.shift)&&player.st>2&&(dx||dy);if(sprint)player.st=Math.max(0,player.st-26*dt);else player.st=Math.min(100,player.st+16*dt);
+ const speed=(player.mounted?430:225)*(sprint?1.55:1);
+ const nx=player.x+dx*speed*dt,ny=player.y+dy*speed*dt;
+ if(!collide(nx,player.y))player.x=nx;if(!collide(player.x,ny))player.y=ny;
+ if(dx)player.face=dx>0?1:-1;if(player.mounted){horse.x=player.x;horse.y=player.y+16;horse.face=player.face}
+ player.swing=Math.max(0,player.swing-dt);player.hurt=Math.max(0,player.hurt-dt);
+ for(const s of shards)if(!s.got&&dist(player,s)<46){s.got=true;shardCount++;beep(1180,.2);toast(`Star-ember gathered (${shardCount} carried).`,2.5)}
+ for(const n of npcs){n.t+=dt;n.x=n.home[0]+Math.sin(n.t*.35)*46;n.y=n.home[1]+Math.cos(n.t*.27)*30}
+ for(const w of wolves){if(w.dead)continue;w.t+=dt;const d=dist(player,w);
+  if(d<360){const s=118*dt;w.x+=(player.x-w.x)/d*s;w.y+=(player.y-w.y)/d*s;
+   if(d<52&&player.hurt<=0){player.hp-=9;player.hurt=.8;beep(140,.2,'sawtooth',.05);toast('A shadow-wolf bites! Swing your lantern (Space).',2.5);
+    if(player.hp<=0){player.hp=65;player.x=520;player.y=1980;player.mounted=false;toast('Mira drags you home and bandages you up. The vale still needs its light.',5)}}}
+  else{w.x+=Math.sin(w.t*.6)*22*dt;w.y+=Math.cos(w.t*.5)*22*dt}}
+ if(toastT>0){toastT-=dt;if(toastT<=0)document.getElementById('toast').style.display='none'}
+ document.getElementById('quest').textContent=questText();
+ document.getElementById('hp').style.width=player.hp+'%';document.getElementById('st').style.width=player.st+'%';
+ document.getElementById('inv').textContent=`✦ Star-embers: ${shardCount}   🔥 Beacons: ${beacons.filter(b=>b.lit).length}/5   ${player.mounted?'🐴 Riding Bramble':''}`;
+ const hrs=Math.floor(timeOfDay*24),mins=Math.floor((timeOfDay*24-hrs)*60);
+ document.getElementById('clock').innerHTML=`${timeOfDay>.25&&timeOfDay<.75?'☀️':'🌙'} ${String(hrs).padStart(2,'0')}:${String(mins).padStart(2,'0')}<br>${weather==='clear'?'Clear skies':weather==='rain'?'🌧 Rain':'🌫 Mist'}`;
+}
+// ---------- drawing ----------
+function cam(){return{x:clamp(player.x-W/2,0,Math.max(0,WORLD.w-W)),y:clamp(player.y-H/2,0,Math.max(0,WORLD.h-H))}}
+function draw(){const c=cam();ctx.save();ctx.translate(-c.x,-c.y);
+ // ground biomes
+ const g=ctx.createLinearGradient(0,0,WORLD.w,WORLD.h);g.addColorStop(0,'#3d6b4f');g.addColorStop(.45,'#5d8a52');g.addColorStop(.75,'#8a9a5b');g.addColorStop(1,'#6b7a6e');
+ ctx.fillStyle=g;ctx.fillRect(0,0,WORLD.w,WORLD.h);
+ ctx.fillStyle='#476b57';ctx.beginPath();ctx.ellipse(900,650,430,300,0,0,7);ctx.fill(); // forest floor
+ ctx.fillStyle='#7a6a58';ctx.beginPath();ctx.ellipse(2850,520,380,300,0,0,7);ctx.fill(); // peak scree
+ ctx.fillStyle='#9a8a68';ctx.beginPath();ctx.ellipse(1750,900,260,190,0,0,7);ctx.fill(); // ruins sand
+ // lake + river
+ ctx.fillStyle='#3f7fae';ctx.beginPath();ctx.ellipse(2550,1750,360,270,0,0,7);ctx.fill();
+ ctx.strokeStyle='#4d90bd';ctx.lineWidth=54;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(2550,1500);ctx.quadraticCurveTo(2050,1250,1700,1320);ctx.quadraticCurveTo(1200,1400,1050,1750);ctx.stroke();
+ ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=3;for(let i=0;i<26;i++){const x=2250+((i*137)%620),y=1560+((i*89)%380);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+34,y);ctx.stroke()}
+ // roads (the Lantern Road)
+ ctx.strokeStyle='#c2a878';ctx.lineWidth=34;ctx.beginPath();ctx.moveTo(520,1980);ctx.quadraticCurveTo(1050,1650,1180,1380);ctx.quadraticCurveTo(1450,1250,1700,1250);ctx.quadraticCurveTo(2150,1150,2820,430);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(520,1980);ctx.quadraticCurveTo(900,1200,820,520);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(1700,1250);ctx.quadraticCurveTo(2000,1700,2280,2050);ctx.stroke();
+ ctx.strokeStyle='rgba(90,70,40,.5)';ctx.lineWidth=2;ctx.setLineDash([14,18]);ctx.beginPath();ctx.moveTo(520,1980);ctx.quadraticCurveTo(1050,1650,1180,1380);ctx.quadraticCurveTo(1450,1250,1700,1250);ctx.stroke();ctx.setLineDash([]);
+ for(const f of flowers){if(f.x<c.x-20||f.x>c.x+W+20||f.y<c.y-20||f.y>c.y+H+20)continue;ctx.fillStyle=f.c;ctx.beginPath();ctx.arc(f.x,f.y,3,0,7);ctx.fill()}
+ // houses
+ for(const h of houses){ctx.fillStyle='rgba(0,0,0,.25)';ctx.fillRect(h.x-h.w/2+6,h.y-h.h/2+10,h.w,h.h);
+  ctx.fillStyle='#e8dcc0';ctx.fillRect(h.x-h.w/2,h.y-h.h/2,h.w,h.h);ctx.fillStyle=h.roof;
+  ctx.beginPath();ctx.moveTo(h.x-h.w/2-10,h.y-h.h/2);ctx.lineTo(h.x,h.y-h.h/2-42);ctx.lineTo(h.x+h.w/2+10,h.y-h.h/2);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#5a3d28';ctx.fillRect(h.x-11,h.y+6,22,34);ctx.fillStyle='#ffd76e';ctx.fillRect(h.x-h.w/2+14,h.y-8,16,16);ctx.fillRect(h.x+h.w/2-30,h.y-8,16,16)}
+ // windmill
+ ctx.save();ctx.translate(1050,1500);ctx.fillStyle='#d9c9a8';ctx.beginPath();ctx.moveTo(-34,70);ctx.lineTo(-20,-90);ctx.lineTo(20,-90);ctx.lineTo(34,70);ctx.closePath();ctx.fill();
+ ctx.fillStyle='#8a4b3a';ctx.beginPath();ctx.moveTo(-30,-90);ctx.lineTo(0,-132);ctx.lineTo(30,-90);ctx.closePath();ctx.fill();
+ ctx.rotate(elapsed*.25);ctx.strokeStyle='#f2e8d0';ctx.lineWidth=9;for(let i=0;i<4;i++){ctx.rotate(Math.PI/2);ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(0,-108);ctx.stroke();ctx.fillStyle='rgba(242,232,208,.85)';ctx.fillRect(0,-108,26,58)}ctx.restore();
+ // ruins pillars
+ ctx.fillStyle='#b8ab90';for(let i=0;i<8;i++){const x=1580+i*48,y=830+((i%3)*70);ctx.fillRect(x,y,26,90-((i*37)%46));ctx.fillRect(x-5,y-12,36,14)}
+ // shrine
+ ctx.save();ctx.translate(1700,1250);ctx.fillStyle='#cfc4ae';ctx.beginPath();ctx.arc(0,0,74,0,7);ctx.fill();ctx.fillStyle='#8a7a5e';ctx.beginPath();ctx.arc(0,0,52,0,7);ctx.fill();
+ const pulse=1+Math.sin(elapsed*2.4)*.12;ctx.fillStyle='#ffb84d';ctx.beginPath();ctx.arc(0,-16,20*pulse,0,7);ctx.fill();ctx.fillStyle='#fff0c0';ctx.beginPath();ctx.arc(0,-16,10*pulse,0,7);ctx.fill();
+ ctx.fillStyle='#6e5a40';ctx.fillRect(-7,4,14,44);ctx.restore();
+ // dock
+ ctx.fillStyle='#7a5c3e';ctx.fillRect(2160,2010,240,26);for(let i=0;i<6;i++)ctx.fillRect(2180+i*40,2010,8,52);
+ ctx.fillStyle='#a86a42';ctx.beginPath();ctx.moveTo(2320,2070);ctx.lineTo(2420,2070);ctx.lineTo(2396,2100);ctx.lineTo(2344,2100);ctx.closePath();ctx.fill();
+ // peak
+ ctx.fillStyle='#5e564e';ctx.beginPath();ctx.moveTo(2580,700);ctx.lineTo(2850,300);ctx.lineTo(3140,700);ctx.closePath();ctx.fill();
+ ctx.fillStyle='#f4f6f8';ctx.beginPath();ctx.moveTo(2766,428);ctx.lineTo(2850,300);ctx.lineTo(2936,428);ctx.lineTo(2888,404);ctx.lineTo(2850,438);ctx.lineTo(2812,404);ctx.closePath();ctx.fill();
+ for(const r of rocks){ctx.fillStyle='#8d8d84';ctx.beginPath();ctx.ellipse(r.x,r.y,20*r.s,13*r.s,0,0,7);ctx.fill();ctx.fillStyle='#a8a89c';ctx.beginPath();ctx.ellipse(r.x-5,r.y-5,11*r.s,7*r.s,0,0,7);ctx.fill()}
+ const sorted=[...trees].sort((a,b)=>a.y-b.y);
+ for(const t of sorted){if(t.x<c.x-80||t.x>c.x+W+80||t.y<c.y-120||t.y>c.y+H+80)continue;
+  ctx.fillStyle='rgba(0,0,0,.22)';ctx.beginPath();ctx.ellipse(t.x+8,t.y+6,26*t.s,9*t.s,0,0,7);ctx.fill();
+  ctx.fillStyle='#5a4030';ctx.fillRect(t.x-4*t.s,t.y-26*t.s,8*t.s,30*t.s);
+  ctx.fillStyle=t.hue>.6?'#2e6b46':t.hue>.3?'#3c7d4e':'#57995c';
+  ctx.beginPath();ctx.arc(t.x,t.y-52*t.s,34*t.s,0,7);ctx.arc(t.x-24*t.s,t.y-34*t.s,24*t.s,0,7);ctx.arc(t.x+24*t.s,t.y-34*t.s,24*t.s,0,7);ctx.fill();
+  ctx.fillStyle='rgba(255,255,220,.18)';ctx.beginPath();ctx.arc(t.x-12*t.s,t.y-64*t.s,15*t.s,0,7);ctx.fill()}
+ // shards
+ for(const s of shards){if(s.got)continue;const bob=Math.sin(elapsed*3+s.bob)*6;
+  const gl=ctx.createRadialGradient(s.x,s.y+bob,2,s.x,s.y+bob,44);gl.addColorStop(0,'rgba(255,200,90,.9)');gl.addColorStop(1,'rgba(255,160,40,0)');
+  ctx.fillStyle=gl;ctx.beginPath();ctx.arc(s.x,s.y+bob,44,0,7);ctx.fill();
+  ctx.fillStyle='#ffd76e';ctx.save();ctx.translate(s.x,s.y+bob);ctx.rotate(elapsed*1.6+s.bob);ctx.fillRect(-8,-8,16,16);ctx.restore()}
+ // beacons
+ for(const b of beacons){ctx.fillStyle='#6e6252';ctx.fillRect(b.x-16,b.y-86,32,96);ctx.fillStyle='#8d7f68';ctx.fillRect(b.x-24,b.y-100,48,18);
+  if(b.lit){const fl=1+Math.sin(elapsed*7+b.x)*.18;const gl=ctx.createRadialGradient(b.x,b.y-122,4,b.x,b.y-122,190);gl.addColorStop(0,'rgba(255,190,80,.85)');gl.addColorStop(1,'rgba(255,140,40,0)');
+   ctx.fillStyle=gl;ctx.beginPath();ctx.arc(b.x,b.y-122,190,0,7);ctx.fill();
+   ctx.fillStyle='#ff9d45';ctx.beginPath();ctx.ellipse(b.x,b.y-122,20*fl,34*fl,0,0,7);ctx.fill();ctx.fillStyle='#fff0c0';ctx.beginPath();ctx.ellipse(b.x,b.y-116,10*fl,20*fl,0,0,7);ctx.fill()}
+  else{ctx.fillStyle='#3a3f4a';ctx.beginPath();ctx.ellipse(b.x,b.y-116,13,20,0,0,7);ctx.fill()}
+  ctx.fillStyle='rgba(255,248,231,.92)';ctx.font='600 15px Georgia';ctx.textAlign='center';ctx.fillText(b.name+(b.lit?' 🔥':''),b.x,b.y+34)}
+ for(const l of landmarks){ctx.fillStyle='rgba(255,248,231,.85)';ctx.font='italic 600 19px Georgia';ctx.textAlign='center';
+  ctx.shadowColor='rgba(0,0,0,.6)';ctx.shadowBlur=5;ctx.fillText(l.name,l.x,l.y-l.r*.55);ctx.shadowBlur=0}
+ // horse
+ drawHorse(horse.x,horse.y,horse.face);
+ // npcs
+ for(const n of npcs){drawPerson(n.x,n.y,n.c,1,elapsed+n.t);ctx.fillStyle='#fff8e7';ctx.font='13px Georgia';ctx.textAlign='center';ctx.fillText(n.name,n.x,n.y-58);
+  if(dist(player,n)<95){ctx.fillStyle='#ffd76e';ctx.font='bold 17px Georgia';ctx.fillText('E — talk',n.x,n.y-78)}}
+ // wolves
+ for(const w of wolves){if(w.dead)continue;ctx.save();ctx.translate(w.x,w.y);ctx.scale(player.x>=w.x?1:-1,1);
+  ctx.fillStyle='rgba(0,0,0,.3)';ctx.beginPath();ctx.ellipse(0,16,34,9,0,0,7);ctx.fill();
+  ctx.fillStyle='#2c2f3e';ctx.beginPath();ctx.ellipse(0,0,36,19,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(34,-10,15,0,7);ctx.fill();ctx.beginPath();ctx.moveTo(24,-22);ctx.lineTo(30,-38);ctx.lineTo(38,-22);ctx.closePath();ctx.fill();
+  ctx.strokeStyle='#2c2f3e';ctx.lineWidth=8;ctx.beginPath();ctx.moveTo(-34,-4);ctx.quadraticCurveTo(-56,-16,-60,4);ctx.stroke();
+  ctx.fillStyle='#8fd8ff';ctx.beginPath();ctx.arc(40,-13,3.4,0,7);ctx.fill();
+  ctx.strokeStyle='#22242f';ctx.lineWidth=6;for(const lx of[-22,-8,14,26]){ctx.beginPath();ctx.moveTo(lx,12);ctx.lineTo(lx+Math.sin(elapsed*10+lx)*5,30);ctx.stroke()}
+  ctx.restore();
+  ctx.fillStyle='rgba(0,0,0,.5)';ctx.fillRect(w.x-24,w.y-52,48,6);ctx.fillStyle='#ff7a6e';ctx.fillRect(w.x-24,w.y-52,48*w.hp/3,6)}
+ // player
+ const py=player.mounted?player.y-38:player.y;
+ if(player.hurt>0&&Math.floor(elapsed*14)%2===0)ctx.globalAlpha=.45;
+ drawPerson(player.x,py,'#c95d3a',player.face,elapsed*2,true);ctx.globalAlpha=1;
+ if(player.swing>0){ctx.strokeStyle='rgba(255,215,110,.9)';ctx.lineWidth=7;ctx.beginPath();ctx.arc(player.x,py-24,72,-.6+ (0.32-player.swing)*7, .9+(0.32-player.swing)*7);ctx.stroke()}
+ ctx.restore();
+ // day/night + weather overlays
+ const night=clamp(Math.abs(timeOfDay-.5)*2-.35,0,.62);
+ if(night>0){ctx.fillStyle=`rgba(12,16,44,${night})`;ctx.fillRect(0,0,W,H);
+  const lg=ctx.createRadialGradient(W/2,H/2,40,W/2,H/2,330);lg.addColorStop(0,'rgba(255,190,90,.30)');lg.addColorStop(1,'rgba(255,160,60,0)');
+  ctx.fillStyle=lg;ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#fff8d8';for(let i=0;i<70;i++){const x=(i*173)%W,y=(i*97)%(H*.5);ctx.globalAlpha=.35+((i*37)%10)/16;ctx.fillRect(x,y,2,2)}ctx.globalAlpha=1}
+ if(weather==='rain'){ctx.strokeStyle='rgba(190,220,255,.55)';ctx.lineWidth=1.6;ctx.beginPath();
+  for(let i=0;i<150;i++){const x=(i*89+elapsed*420)%W,y=(i*61+elapsed*760)%H;ctx.moveTo(x,y);ctx.lineTo(x-7,y+22)}ctx.stroke();
+  ctx.fillStyle='rgba(40,60,90,.16)';ctx.fillRect(0,0,W,H)}
+ if(weather==='mist'){ctx.fillStyle='rgba(220,228,235,.24)';for(let i=0;i<7;i++){const y=(i*H/6+Math.sin(elapsed*.3+i)*24);ctx.beginPath();ctx.ellipse(W/2+Math.sin(elapsed*.16+i*2)*180,y,W*.62,64,0,0,7);ctx.fill()}}
+ drawMinimap();
+ // quest marker arrow
+ const target=questTarget();if(target&&state==='play'){const sx=target.x-c.x,sy=target.y-c.y;
+  if(sx<30||sx>W-30||sy<30||sy>H-30){const a=Math.atan2(sy-H/2,sx-W/2);const ax=W/2+Math.cos(a)*(Math.min(W,H)/2-64),ay=H/2+Math.sin(a)*(Math.min(W,H)/2-64);
+   ctx.save();ctx.translate(ax,ay);ctx.rotate(a);ctx.fillStyle='#ffd76e';ctx.beginPath();ctx.moveTo(20,0);ctx.lineTo(-12,-11);ctx.lineTo(-12,11);ctx.closePath();ctx.fill();ctx.restore();
+   ctx.fillStyle='#fff8e7';ctx.font='13px Georgia';ctx.textAlign='center';ctx.fillText(target.name+' · '+Math.round(dist(player,target)/10)+'m',ax,ay+30)}}
+ if(showMap)drawBigMap();
+ if(paused&&state==='play')overlay('Paused','Press P to keep walking the Lantern Road.');
+ if(state==='title')titleScreen();
+ if(state==='win')overlay('🌅 DAWN RETURNS TO EMBERFALL VALE 🌅',
+  `Five beacons burn, twelve star-embers ring the shrine, and Wren the lantern-keeper brings back the morning.\nTime: ${Math.floor(elapsed/60)}m ${Math.floor(elapsed%60)}s · Health left: ${Math.round(player.hp)}\nPress R to play again.`);
+}
+function questTarget(){if(questStep===0)return landmarks[4];
+ const unlit=beacons.find(b=>!b.lit);if(unlit&&shardCount>=2)return unlit;
+ if(unlit){const s=shards.find(s=>!s.got);return s?{x:s.x,y:s.y,name:'Star-ember'}:unlit}
+ if(shardCount<12){const s=shards.find(s=>!s.got);if(s)return{x:s.x,y:s.y,name:'Star-ember'}}
+ return landmarks[4]}
+function drawPerson(x,y,color,face,t,isPlayer){ctx.save();ctx.translate(x,y);ctx.scale(face,1);
+ ctx.fillStyle='rgba(0,0,0,.28)';ctx.beginPath();ctx.ellipse(0,30,22,7,0,0,7);ctx.fill();
+ const step=Math.sin(t*7)*7;ctx.strokeStyle='#3e3a4a';ctx.lineWidth=8;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(-6,8);ctx.lineTo(-6+step,30);ctx.moveTo(7,8);ctx.lineTo(7-step,30);ctx.stroke();
+ ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(-15,12);ctx.quadraticCurveTo(-17,-24,0,-28);ctx.quadraticCurveTo(17,-24,15,12);ctx.quadraticCurveTo(0,19,-15,12);ctx.fill();
+ ctx.fillStyle='#f0c8a0';ctx.beginPath();ctx.arc(0,-40,14,0,7);ctx.fill();
+ ctx.fillStyle=isPlayer?'#4a2e20':'#5a4632';ctx.beginPath();ctx.arc(-2,-47,14,Math.PI,0);ctx.fill();ctx.fillRect(-16,-47,7,24);
+ ctx.fillStyle='#2c2c34';ctx.beginPath();ctx.arc(6,-40,2.2,0,7);ctx.fill();
+ if(isPlayer){ctx.strokeStyle='#f0c8a0';ctx.lineWidth=7;ctx.beginPath();ctx.moveTo(10,-14);ctx.lineTo(30,-4);ctx.stroke();
+  const gl=ctx.createRadialGradient(38,4,2,38,4,58);gl.addColorStop(0,'rgba(255,205,100,.95)');gl.addColorStop(1,'rgba(255,160,40,0)');
+  ctx.fillStyle=gl;ctx.beginPath();ctx.arc(38,4,58,0,7);ctx.fill();
+  ctx.fillStyle='#6e4a26';ctx.fillRect(30,-8,16,24);ctx.fillStyle='#ffd76e';ctx.fillRect(34,-3,8,13)}
+ ctx.restore()}
+function drawHorse(x,y,face){ctx.save();ctx.translate(x,y);ctx.scale(face,1);
+ ctx.fillStyle='rgba(0,0,0,.28)';ctx.beginPath();ctx.ellipse(0,30,46,10,0,0,7);ctx.fill();
+ ctx.strokeStyle='#6e4a30';ctx.lineWidth=8;ctx.lineCap='round';
+ for(const lx of[-30,-16,22,36]){ctx.beginPath();ctx.moveTo(lx,8);ctx.lineTo(lx+Math.sin(elapsed*8+lx)*(player.mounted?9:2),34);ctx.stroke()}
+ ctx.fillStyle='#8a5f3c';ctx.beginPath();ctx.ellipse(0,-4,48,24,0,0,7);ctx.fill();
+ ctx.beginPath();ctx.moveTo(34,-16);ctx.quadraticCurveTo(58,-44,72,-38);ctx.lineTo(76,-22);ctx.quadraticCurveTo(58,-14,44,2);ctx.closePath();ctx.fill();
+ ctx.fillStyle='#4a3220';ctx.beginPath();ctx.moveTo(38,-34);ctx.quadraticCurveTo(52,-52,64,-44);ctx.quadraticCurveTo(50,-30,44,-12);ctx.closePath();ctx.fill();
+ ctx.strokeStyle='#4a3220';ctx.lineWidth=9;ctx.beginPath();ctx.moveTo(-46,-12);ctx.quadraticCurveTo(-64,6,-58,30);ctx.stroke();
+ ctx.fillStyle='#c95d3a';ctx.fillRect(-18,-28,38,15);ctx.fillStyle='#2c2c34';ctx.beginPath();ctx.arc(66,-34,3,0,7);ctx.fill();
+ ctx.restore()}
+function drawMinimap(){const mw=196,mh=144,x=W-mw-16,y=76;ctx.fillStyle='rgba(14,20,18,.78)';ctx.fillRect(x,y,mw,mh);
+ ctx.strokeStyle='rgba(255,226,168,.7)';ctx.strokeRect(x,y,mw,mh);
+ const sx=v=>x+v/WORLD.w*mw,sy=v=>y+v/WORLD.h*mh;
+ ctx.fillStyle='#3f7fae';ctx.beginPath();ctx.ellipse(sx(2550),sy(1750),22,16,0,0,7);ctx.fill();
+ for(const l of landmarks){ctx.fillStyle='#e8dcc0';ctx.beginPath();ctx.arc(sx(l.x),sy(l.y),3,0,7);ctx.fill()}
+ for(const b of beacons){ctx.fillStyle=b.lit?'#ffb84d':'#778';ctx.beginPath();ctx.arc(sx(b.x),sy(b.y),4.4,0,7);ctx.fill()}
+ for(const s of shards)if(!s.got){ctx.fillStyle='#ffd76e';ctx.fillRect(sx(s.x)-1.6,sy(s.y)-1.6,3.2,3.2)}
+ ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(sx(player.x),sy(player.y),4.6,0,7);ctx.fill();ctx.strokeStyle='#c95d3a';ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle='#fff8e7';ctx.font='12px Georgia';ctx.textAlign='left';ctx.fillText('Emberfall Vale (M)',x+8,y+16)}
+function drawBigMap(){ctx.fillStyle='rgba(10,14,24,.9)';ctx.fillRect(0,0,W,H);
+ const mw=Math.min(W*.86,980),mh=mw*WORLD.h/WORLD.w,x=(W-mw)/2,y=(H-mh)/2;
+ const grd=ctx.createLinearGradient(x,y,x+mw,y+mh);grd.addColorStop(0,'#3d6b4f');grd.addColorStop(1,'#7a8a5e');ctx.fillStyle=grd;ctx.fillRect(x,y,mw,mh);
+ const sx=v=>x+v/WORLD.w*mw,sy=v=>y+v/WORLD.h*mh;
+ ctx.fillStyle='#3f7fae';ctx.beginPath();ctx.ellipse(sx(2550),sy(1750),mw*.105,mh*.11,0,0,7);ctx.fill();
+ ctx.strokeStyle='#c2a878';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(sx(520),sy(1980));ctx.quadraticCurveTo(sx(1180),sy(1380),sx(1700),sy(1250));ctx.quadraticCurveTo(sx(2150),sy(1150),sx(2820),sy(430));ctx.stroke();
+ ctx.textAlign='center';for(const l of landmarks){ctx.fillStyle='#fff8e7';ctx.font='600 16px Georgia';ctx.fillText('◆ '+l.name,sx(l.x),sy(l.y))}
+ for(const b of beacons){ctx.font='22px Georgia';ctx.fillText(b.lit?'🔥':'🕯',sx(b.x),sy(b.y)-14)}
+ for(const s of shards)if(!s.got){ctx.fillStyle='#ffd76e';ctx.beginPath();ctx.arc(sx(s.x),sy(s.y),4,0,7);ctx.fill()}
+ ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(sx(player.x),sy(player.y),8,0,7);ctx.fill();ctx.strokeStyle='#c95d3a';ctx.lineWidth=3;ctx.stroke();
+ ctx.fillStyle='#fff8e7';ctx.font='600 26px Georgia';ctx.fillText('Map of Emberfall Vale — press M to close',W/2,y-18)}
+function overlay(title,body){ctx.fillStyle='rgba(8,10,20,.72)';ctx.fillRect(0,0,W,H);ctx.textAlign='center';
+ ctx.fillStyle='#ffd76e';ctx.font='600 42px Georgia';ctx.fillText(title,W/2,H/2-70);
+ ctx.fillStyle='#fff8e7';ctx.font='21px Georgia';body.split('\n').forEach((l,i)=>ctx.fillText(l,W/2,H/2-16+i*34))}
+function titleScreen(){ctx.fillStyle='rgba(8,10,22,.58)';ctx.fillRect(0,0,W,H);ctx.textAlign='center';
+ ctx.fillStyle='#ffd76e';ctx.font='600 64px Georgia';ctx.fillText('EMBERFALL VALE',W/2,H/2-120);
+ ctx.fillStyle='#fff8e7';ctx.font='italic 27px Georgia';ctx.fillText('— The Lantern Road —',W/2,H/2-74);
+ ctx.font='20px Georgia';const lines=['You are Wren, lantern-keeper of a valley whose five beacons have gone dark.',
+ 'Cross the open vale on foot or on Bramble the horse. Gather star-embers, relight every beacon,',
+ 'mind the shadow-wolves after dark — and bring back the dawn.','',
+ 'WASD walk · Shift sprint · E talk / light · Space swing · F horse · M map'];
+ lines.forEach((l,i)=>ctx.fillText(l,W/2,H/2-18+i*32));
+ ctx.fillStyle='#ffd76e';ctx.font='600 25px Georgia';ctx.fillText('Press Enter or click to begin',W/2,H/2+176)}
+// screenshot staging modes for real captures in a desktop browser
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot){state='play';questStep=1;
+ if(shot==='village'){player.x=560;player.y=1930;timeOfDay=.36;shardCount=3}
+ if(shot==='beacon'){player.x=1120;player.y=1430;timeOfDay=.68;shardCount=6;beacons[0].lit=true;beacons[1].lit=true}
+ if(shot==='night'){player.x=1660;player.y=1290;timeOfDay=.02;weather='rain';shardCount=9;beacons.forEach((b,i)=>b.lit=i<4)}
+ if(shot==='map'){player.x=1700;player.y=1250;showMap=true;shardCount=5;beacons[0].lit=true;beacons[2].lit=true}
+ if(shot==='peak'){player.x=2620;player.y=760;player.mounted=true;timeOfDay=.58;shardCount=8;beacons.forEach((b,i)=>b.lit=i<3)}}
+let last=performance.now();
+function loop(now){const dt=Math.min(.033,(now-last)/1000);last=now;update(dt);draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+window.__emberfall={player,beacons,shards,wolves,npcs,interact,swing,toggleHorse,
+ get state(){return state},get shardCount(){return shardCount},set shardCount(v){shardCount=v},
+ setState:v=>{state=v},setQuest:v=>{questStep=v}};
+</script></body></html>
