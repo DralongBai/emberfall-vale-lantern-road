@@ -1,5 +1,9 @@
 # Emberfall Vale — The Lantern Road
 
+[![make.fun](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/DralongBai/emberfall-vale-lantern-road/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/DralongBai/emberfall-vale-lantern-road/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+
 A complete, original open-world adventure that plays offline in a desktop
 browser from a single static file. No network requests, no external assets —
 every tree, house, wolf and raindrop is drawn by the game's own code.
